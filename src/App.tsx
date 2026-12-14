@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Plus, Trash2, RotateCcw, UserPlus, History, Trophy, AlertCircle, Coins, ArrowRight, Languages, ChevronDown, ChevronUp, Share2, Edit2, Check, QrCode, TrendingUp } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { Plus, Trash2, RotateCcw, UserPlus, History, Trophy, AlertCircle, Coins, ArrowRight, Languages, ChevronDown, ChevronUp, Share2, Edit2, Check, QrCode, TrendingUp, FolderOpen, Cloud, CloudOff } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend } from 'recharts';
 import { HongKongCalculator } from './components/HongKongCalculator';
+import { SessionsModal, type SyncStatus } from './components/SessionsModal';
 import {
   calculateRedZhongScores,
   type AppMode,
@@ -12,17 +13,18 @@ import {
   type HkTenFanBase,
   type Language,
 } from './utils/mahjong';
-
-interface Round {
-  id: string;
-  scores: number[];
-  timestamp: number;
-  note?: string;
-}
-
-interface Player {
-  name: string;
-}
+import {
+  ACTIVE_SESSION_STORAGE_KEY,
+  SESSIONS_STORAGE_KEY,
+  SYNC_CODE_STORAGE_KEY,
+  createNewSession,
+  loadInitialSessions,
+  mergeSessions,
+  normalizeSyncCode,
+  type GameSession,
+  type Player,
+  type Round,
+} from './utils/sessions';
 
 const translations = {
   zh: {
@@ -151,40 +153,88 @@ export default function App() {
     return (saved as Language) || 'zh';
   });
 
-  const [mode, setMode] = useState<AppMode>(() => {
-    const saved = typeof window !== 'undefined' ? localStorage.getItem('mj-mode') : null;
-    return (saved as AppMode) || 'manual';
-  });
+  // Multi-session state (seamlessly migrates legacy single-session data)
+  const initialSessionBundle = useMemo(() => loadInitialSessions(lang), []);
+  const [sessions, setSessions] = useState<GameSession[]>(initialSessionBundle.sessions);
+  const [activeSessionId, setActiveSessionId] = useState<string>(initialSessionBundle.activeSessionId);
+  const [showSessionsModal, setShowSessionsModal] = useState(false);
 
-  const [players, setPlayers] = useState<Player[]>(() => {
-    const saved = typeof window !== 'undefined' ? localStorage.getItem('mj-players') : null;
-    if (saved) return JSON.parse(saved);
-    
-    // Default names based on initial language
-    const initialLang = (typeof window !== 'undefined' ? localStorage.getItem('mj-lang') : 'zh') || 'zh';
-    const pLabel = initialLang === 'zh' ? '玩家' : 'Player';
-    return [
-      { name: `${pLabel} 1` },
-      { name: `${pLabel} 2` },
-      { name: `${pLabel} 3` },
-      { name: `${pLabel} 4` }
-    ];
+  // Cloud Sync state (Neon Postgres via /api/sessions)
+  const [syncCode, setSyncCode] = useState<string>(() => {
+    const saved = typeof window !== 'undefined' ? localStorage.getItem(SYNC_CODE_STORAGE_KEY) : null;
+    return saved ? normalizeSyncCode(saved) : '';
   });
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() =>
+    typeof window !== 'undefined' && localStorage.getItem(SYNC_CODE_STORAGE_KEY) ? 'syncing' : 'offline'
+  );
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
 
-  const [rounds, setRounds] = useState<Round[]>(() => {
-    const saved = typeof window !== 'undefined' ? localStorage.getItem('mj-rounds') : null;
-    return saved ? JSON.parse(saved) : [];
-  });
+  const sessionsRef = useRef<GameSession[]>(sessions);
+  sessionsRef.current = sessions;
+  const deletedIdsRef = useRef<string[]>([]);
+  const skipNextAutoPushRef = useRef<boolean>(true);
+
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === activeSessionId) ?? sessions[0],
+    [sessions, activeSessionId]
+  );
+
+  const players = activeSession.players;
+  const rounds = activeSession.rounds;
+  const chipValue = activeSession.chipValue;
+  const mode = activeSession.mode;
+
+  const updateActiveSession = useCallback(
+    (updater: (session: GameSession) => GameSession) => {
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === activeSessionId ? { ...updater(s), updatedAt: Date.now() } : s
+        )
+      );
+    },
+    [activeSessionId]
+  );
+
+  const setMode = useCallback(
+    (nextMode: AppMode) => {
+      updateActiveSession((s) => ({ ...s, mode: nextMode }));
+    },
+    [updateActiveSession]
+  );
+
+  const setPlayers = useCallback(
+    (next: Player[] | ((prev: Player[]) => Player[])) => {
+      updateActiveSession((s) => ({
+        ...s,
+        players: typeof next === 'function' ? next(s.players) : next,
+      }));
+    },
+    [updateActiveSession]
+  );
+
+  const setRounds = useCallback(
+    (next: Round[] | ((prev: Round[]) => Round[])) => {
+      updateActiveSession((s) => ({
+        ...s,
+        rounds: typeof next === 'function' ? next(s.rounds) : next,
+      }));
+    },
+    [updateActiveSession]
+  );
+
+  const setChipValue = useCallback(
+    (nextVal: number) => {
+      updateActiveSession((s) => ({ ...s, chipValue: nextVal }));
+    },
+    [updateActiveSession]
+  );
 
   const [currentScores, setCurrentScores] = useState<string[]>(['', '', '', '']);
   const [isEditingNames, setIsEditingNames] = useState(false);
   const [isHistoryExpanded, setIsHistoryExpanded] = useState(true);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [tempNames, setTempNames] = useState<string[]>(players.map(p => p.name));
-  const [chipValue, setChipValue] = useState<number>(() => {
-    const saved = typeof window !== 'undefined' ? localStorage.getItem('mj-chip-value') : null;
-    return saved ? Number(saved) : 5;
-  });
 
   // History Editing State
   const [editingRound, setEditingRound] = useState<Round | null>(null);
@@ -226,23 +276,35 @@ export default function App() {
 
   const t = translations[lang];
 
+  // Persist sessions & active session id to localStorage
   useEffect(() => {
-    localStorage.setItem('mj-mode', mode);
-  }, [mode]);
+    localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(sessions));
+  }, [sessions]);
+
+  useEffect(() => {
+    localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, activeSessionId);
+  }, [activeSessionId]);
 
   // Sync player names when language changes IF they are the default ones
   useEffect(() => {
-    setPlayers(prev => prev.map((p, i) => {
-      const oldZhDefault = `玩家 ${i + 1}`;
-      const oldEnDefault = `Player ${i + 1}`;
-      const newDefault = `${t.player} ${i + 1}`;
-      
-      if (p.name === oldZhDefault || p.name === oldEnDefault) {
-        return { name: newDefault };
-      }
-      return p;
-    }));
-  }, [lang, t.player]);
+    setSessions((prev) =>
+      prev.map((session) => {
+        if (session.id !== activeSessionId) return session;
+        let changed = false;
+        const nextPlayers = session.players.map((p, i) => {
+          const oldZhDefault = `玩家 ${i + 1}`;
+          const oldEnDefault = `Player ${i + 1}`;
+          const newDefault = `${t.player} ${i + 1}`;
+          if ((p.name === oldZhDefault || p.name === oldEnDefault) && p.name !== newDefault) {
+            changed = true;
+            return { name: newDefault };
+          }
+          return p;
+        });
+        return changed ? { ...session, players: nextPlayers } : session;
+      })
+    );
+  }, [lang, t.player, activeSessionId]);
 
   useEffect(() => {
     setTempNames(players.map(p => p.name));
@@ -252,17 +314,190 @@ export default function App() {
     localStorage.setItem('mj-lang', lang);
   }, [lang]);
 
-  useEffect(() => {
-    localStorage.setItem('mj-players', JSON.stringify(players));
-  }, [players]);
+  // Cloud Sync helpers (Neon Postgres)
+  const syncWithCloud = useCallback(
+    async (code: string, modeType: 'push' | 'pull' = 'push') => {
+      const cleanCode = normalizeSyncCode(code);
+      if (cleanCode.length < 3) return;
+      setSyncStatus('syncing');
+      setSyncError(null);
 
-  useEffect(() => {
-    localStorage.setItem('mj-rounds', JSON.stringify(rounds));
-  }, [rounds]);
+      try {
+        const res =
+          modeType === 'pull'
+            ? await fetch(`/api/sessions?code=${encodeURIComponent(cleanCode)}`)
+            : await fetch('/api/sessions', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  code: cleanCode,
+                  sessions: sessionsRef.current,
+                  deletedIds: deletedIdsRef.current,
+                }),
+              });
 
+        const data = await res.json();
+        if (!res.ok) {
+          setSyncStatus('error');
+          if (data?.error === 'MISSING_DATABASE_URL') {
+            setSyncError(
+              lang === 'zh'
+                ? '尚未連結雲端資料庫。請在 Vercel 後台 → Storage → 新增免費 Neon Postgres，連結專案後重新部署即可啟用！'
+                : 'Cloud database not connected yet. Add free Neon Postgres in Vercel Dashboard → Storage and redeploy.'
+            );
+          } else {
+            setSyncError(
+              data?.message ||
+                (lang === 'zh' ? '雲端同步失敗，請稍後再試。' : 'Cloud sync failed. Please try again.')
+            );
+          }
+          return;
+        }
+
+        const remoteSessions: GameSession[] = Array.isArray(data.sessions) ? data.sessions : [];
+        const merged = mergeSessions(sessionsRef.current, remoteSessions, deletedIdsRef.current);
+
+        if (modeType === 'push') {
+          deletedIdsRef.current = [];
+        }
+
+        if (merged.length > 0) {
+          skipNextAutoPushRef.current = true;
+          setSessions(merged);
+          setActiveSessionId((curr) => (merged.some((s) => s.id === curr) ? curr : merged[0].id));
+        }
+
+        setSyncStatus('synced');
+        setLastSyncedAt(Date.now());
+      } catch {
+        setSyncStatus('error');
+        setSyncError(
+          lang === 'zh'
+            ? '無法連線至雲端同步 API（本機資料仍已安全保存）。'
+            : 'Unable to reach cloud sync API (your local data is safely saved).'
+        );
+      }
+    },
+    [lang]
+  );
+
+  // Connect to a sync code (saves to localStorage & merges immediately)
+  const handleConnectSync = useCallback(
+    async (code: string) => {
+      const clean = normalizeSyncCode(code);
+      if (clean.length < 3) return;
+      localStorage.setItem(SYNC_CODE_STORAGE_KEY, clean);
+      setSyncCode(clean);
+      await syncWithCloud(clean, 'push');
+    },
+    [syncWithCloud]
+  );
+
+  const handleDisconnectSync = useCallback(() => {
+    localStorage.removeItem(SYNC_CODE_STORAGE_KEY);
+    setSyncCode('');
+    setSyncStatus('offline');
+    setSyncError(null);
+    setLastSyncedAt(null);
+  }, []);
+
+  // Auto-sync on mount (including ?sync=<code> URL param) and when tab regains focus
   useEffect(() => {
-    localStorage.setItem('mj-chip-value', String(chipValue));
-  }, [chipValue]);
+    const urlParams = new URLSearchParams(window.location.search);
+    const urlSyncCode = normalizeSyncCode(urlParams.get('sync') || '');
+    if (urlSyncCode.length >= 3) {
+      urlParams.delete('sync');
+      const remaining = urlParams.toString();
+      window.history.replaceState(
+        {},
+        document.title,
+        remaining ? `${window.location.pathname}?${remaining}` : window.location.pathname
+      );
+      handleConnectSync(urlSyncCode);
+      return;
+    }
+
+    if (syncCode) {
+      syncWithCloud(syncCode, 'push');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Debounced auto-push whenever sessions change while connected
+  useEffect(() => {
+    if (!syncCode) return;
+    if (skipNextAutoPushRef.current) {
+      skipNextAutoPushRef.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      syncWithCloud(syncCode, 'push');
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [sessions, syncCode, syncWithCloud]);
+
+  // Refresh from cloud when switching back to this browser tab
+  useEffect(() => {
+    if (!syncCode) return;
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncWithCloud(syncCode, 'pull');
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [syncCode, syncWithCloud]);
+
+  // Session management handlers
+  const handleCreateSession = useCallback(
+    (title?: string) => {
+      const fresh = createNewSession(lang, {
+        title,
+        players: activeSession.players,
+        chipValue: activeSession.chipValue,
+        mode: activeSession.mode,
+      });
+      setSessions((prev) => [fresh, ...prev]);
+      setActiveSessionId(fresh.id);
+      setCurrentScores(['', '', '', '']);
+    },
+    [lang, activeSession]
+  );
+
+  const handleRenameSession = useCallback((id: string, title: string) => {
+    setSessions((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, title, updatedAt: Date.now() } : s))
+    );
+  }, []);
+
+  const handleDeleteSession = useCallback(
+    (id: string) => {
+      deletedIdsRef.current = Array.from(new Set([...deletedIdsRef.current, id]));
+      setSessions((prev) => {
+        const remaining = prev.filter((s) => s.id !== id);
+        if (remaining.length === 0) {
+          const fallback = createNewSession(lang);
+          setActiveSessionId(fallback.id);
+          return [fallback];
+        }
+        if (id === activeSessionId) {
+          setActiveSessionId(remaining[0].id);
+        }
+        return remaining;
+      });
+    },
+    [activeSessionId, lang]
+  );
+
+  const handleImportBackup = useCallback((imported: GameSession[]) => {
+    setSessions((prev) => {
+      const merged = mergeSessions(prev, imported);
+      if (merged.length > 0) {
+        setActiveSessionId((curr) => (merged.some((s) => s.id === curr) ? curr : merged[0].id));
+      }
+      return merged;
+    });
+  }, []);
 
   useEffect(() => {
     localStorage.setItem('mj-hk-scale', hkScale);
@@ -495,6 +730,30 @@ export default function App() {
           </div>
           <div className="flex flex-wrap gap-2">
             <button
+              onClick={() => setShowSessionsModal(true)}
+              className="flex items-center gap-2 px-3.5 py-2 bg-white border border-amber-300 text-amber-800 rounded-lg hover:bg-amber-50 transition-colors shadow-sm text-sm font-bold cursor-pointer max-w-[220px]"
+              title={lang === 'zh' ? '場次管理、跨場戰績與雲端同步' : 'Sessions, Career Stats & Cloud Sync'}
+            >
+              <FolderOpen size={17} className="text-amber-500 flex-shrink-0" />
+              <span className="truncate">{activeSession.title}</span>
+              <span className="flex items-center flex-shrink-0">
+                {syncCode ? (
+                  <Cloud
+                    size={14}
+                    className={
+                      syncStatus === 'synced'
+                        ? 'text-emerald-500'
+                        : syncStatus === 'syncing'
+                        ? 'text-amber-500 animate-pulse'
+                        : 'text-rose-500'
+                    }
+                  />
+                ) : (
+                  <CloudOff size={14} className="text-gray-400" />
+                )}
+              </span>
+            </button>
+            <button
               onClick={handleShareGame}
               className="flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-lg transition-colors shadow-sm text-sm font-medium cursor-pointer"
             >
@@ -524,6 +783,30 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {/* Sessions & Cloud Sync Modal */}
+        <SessionsModal
+          isOpen={showSessionsModal}
+          onClose={() => setShowSessionsModal(false)}
+          lang={lang}
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          onSelectSession={(id) => {
+            setActiveSessionId(id);
+            setCurrentScores(['', '', '', '']);
+          }}
+          onCreateSession={handleCreateSession}
+          onRenameSession={handleRenameSession}
+          onDeleteSession={handleDeleteSession}
+          onImportBackup={handleImportBackup}
+          syncCode={syncCode}
+          syncStatus={syncStatus}
+          syncError={syncError}
+          lastSyncedAt={lastSyncedAt}
+          onConnectSync={handleConnectSync}
+          onDisconnectSync={handleDisconnectSync}
+          onSyncNow={() => syncWithCloud(syncCode, 'push')}
+        />
 
         {/* Reset Confirmation Modal */}
         <AnimatePresence>
