@@ -1,20 +1,27 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Plus, Trash2, RotateCcw, UserPlus, History, Trophy, AlertCircle, Coins, ArrowRight, Languages, ChevronDown, ChevronUp, Share2, Edit2, Check, QrCode, TrendingUp } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend } from 'recharts';
+import { HongKongCalculator } from './components/HongKongCalculator';
+import {
+  calculateRedZhongScores,
+  type AppMode,
+  type HkDiscardRule,
+  type HkMaxFan,
+  type HkScoringScale,
+  type Language,
+} from './utils/mahjong';
 
 interface Round {
   id: string;
   scores: number[];
   timestamp: number;
+  note?: string;
 }
 
 interface Player {
   name: string;
 }
-
-type Language = 'zh' | 'en';
-type AppMode = 'manual' | 'red-zhong';
 
 const translations = {
   zh: {
@@ -40,7 +47,10 @@ const translations = {
     noPayment: '目前無須支付',
     footer: '麻雀計分板 © 2026 • 保持平衡，公平競技 • kakit',
     modeManual: '手動輸入',
-    modeRedZhong: '紅中模式(測試中)',
+    modeHk: '香港牌',
+    modeRedZhong: '紅中模式',
+    previewScores: '本局分數預覽',
+    kongNoRzTip: '槓牌不乘以飛紅中倍數（僅胡牌計算倍數）',
     winner: '贏家 / 槓家',
     action: '動作',
     selfDrawn: '自摸 (+2)',
@@ -96,7 +106,10 @@ const translations = {
     noPayment: 'No payment needed.',
     footer: 'Mahjong Scoreboard © 2026 • Stay balanced, play fair • kakit',
     modeManual: 'Manual',
-    modeRedZhong: 'Red Zhong (Beta)',
+    modeHk: 'HK Mahjong',
+    modeRedZhong: 'Red Zhong',
+    previewScores: 'Round Score Preview',
+    kongNoRzTip: 'Kong scores do not multiply by Red Zhongs (win only)',
     winner: 'Winner / Konger',
     action: 'Action',
     selfDrawn: 'Self-Drawn (+2)',
@@ -183,6 +196,20 @@ export default function App() {
   const [copied, setCopied] = useState(false);
   const [pendingImport, setPendingImport] = useState<any>(null);
 
+  // HK Mahjong Settings
+  const [hkScale, setHkScale] = useState<HkScoringScale>(() => {
+    const saved = typeof window !== 'undefined' ? localStorage.getItem('mj-hk-scale') : null;
+    return saved === 'full-spicy' ? 'full-spicy' : 'half-spicy';
+  });
+  const [hkMaxFan, setHkMaxFan] = useState<HkMaxFan>(() => {
+    const saved = typeof window !== 'undefined' ? Number(localStorage.getItem('mj-hk-max-fan')) : 10;
+    return saved === 8 || saved === 13 ? saved : 10;
+  });
+  const [hkDiscardRule, setHkDiscardRule] = useState<HkDiscardRule>(() => {
+    const saved = typeof window !== 'undefined' ? localStorage.getItem('mj-hk-discard-rule') : null;
+    return saved === 'half' ? 'half' : 'full';
+  });
+
   // Red Zhong Calculator State
   const [rzWinner, setRzWinner] = useState<number>(0);
   const [rzAction, setRzAction] = useState<'win' | 'kong'>('win');
@@ -232,6 +259,18 @@ export default function App() {
     localStorage.setItem('mj-chip-value', String(chipValue));
   }, [chipValue]);
 
+  useEffect(() => {
+    localStorage.setItem('mj-hk-scale', hkScale);
+  }, [hkScale]);
+
+  useEffect(() => {
+    localStorage.setItem('mj-hk-max-fan', String(hkMaxFan));
+  }, [hkMaxFan]);
+
+  useEffect(() => {
+    localStorage.setItem('mj-hk-discard-rule', hkDiscardRule);
+  }, [hkDiscardRule]);
+
   // Handle Shared URL data
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
@@ -269,68 +308,52 @@ export default function App() {
     setCurrentScores(['', '', '', '']);
   };
 
-  const handleAddRedZhongRound = () => {
-    const scores = [0, 0, 0, 0];
-    let base = 0; // Removed base score as requested
+  const rzPreviewScores = useMemo(
+    () =>
+      calculateRedZhongScores({
+        action: rzAction,
+        winner: rzWinner,
+        birds: rzBirds,
+        playerRedZhongs: rzPlayerRedZhongs,
+        isKongBloom: rzIsKongBloom,
+        kongType: rzKongType,
+        discarder: rzDiscarder,
+      }),
+    [rzAction, rzWinner, rzBirds, rzPlayerRedZhongs, rzIsKongBloom, rzKongType, rzDiscarder]
+  );
 
-    const winnerMultiplier = Math.pow(2, rzPlayerRedZhongs[rzWinner]);
-
+  const buildRedZhongNote = (): string => {
     if (rzAction === 'win') {
-      const winBase = base + 2 + rzBirds * 2;
-      
       if (rzIsKongBloom) {
-        // Kong Bloom: Discarder pays all (perPlayer * 3) + 3 (for the exposed kong itself)
-        // Multiplier applies to the win portion. Does it apply to the +3? 
-        // Usually multipliers apply to the whole transaction if the player "flew" RZ.
-        const discarderMultiplier = Math.pow(2, rzPlayerRedZhongs[rzDiscarder]);
-        const totalMultiplier = winnerMultiplier * discarderMultiplier;
-        
-        const winPortion = (winBase * 3) * totalMultiplier;
-        const kongPortion = 3 * totalMultiplier; // Multiplier also applies to the kong penalty
-        
-        const winTotal = winPortion + kongPortion;
-        scores[rzWinner] = winTotal;
-        scores[rzDiscarder] = -winTotal;
-      } else {
-        // Normal Self-drawn
-        players.forEach((_, idx) => {
-          if (idx === rzWinner) return;
-          const loserMultiplier = Math.pow(2, rzPlayerRedZhongs[idx]);
-          const totalMultiplier = winnerMultiplier * loserMultiplier;
-          const amount = winBase * totalMultiplier;
-          scores[idx] = -amount;
-          scores[rzWinner] += amount;
-        });
+        return lang === 'zh'
+          ? `紅中 槓上開花 (${rzBirds}碼)`
+          : `Red Zhong Kong Bloom (${rzBirds} birds)`;
       }
-    } else {
-      // Kong logic
-      const kongBase = rzKongType === 'dark' ? 2 : (rzKongType === 'add' ? 1 : 3);
-
-      if (rzKongType === 'exposed') {
-        // Exposed Kong: +3 from discarder (not x3)
-        const discarderMultiplier = Math.pow(2, rzPlayerRedZhongs[rzDiscarder]);
-        const totalMultiplier = winnerMultiplier * discarderMultiplier;
-        const amount = kongBase * totalMultiplier;
-        
-        scores[rzWinner] = amount;
-        scores[rzDiscarder] = -amount;
-      } else {
-        // Dark or Add Kong: Everyone pays
-        players.forEach((_, idx) => {
-          if (idx === rzWinner) return;
-          const loserMultiplier = Math.pow(2, rzPlayerRedZhongs[idx]);
-          const totalMultiplier = winnerMultiplier * loserMultiplier;
-          const amount = kongBase * totalMultiplier;
-          scores[idx] = -amount;
-          scores[rzWinner] += amount;
-        });
-      }
+      return lang === 'zh'
+        ? `紅中 自摸 (${rzBirds}碼)`
+        : `Red Zhong Self-Drawn (${rzBirds} birds)`;
     }
+    if (rzKongType === 'dark') return lang === 'zh' ? '紅中 暗槓' : 'Red Zhong Dark Kong';
+    if (rzKongType === 'exposed') return lang === 'zh' ? '紅中 明槓' : 'Red Zhong Exposed Kong';
+    return lang === 'zh' ? '紅中 補槓' : 'Red Zhong Add Kong';
+  };
 
+  const handleAddHkRound = (scores: number[], note: string) => {
     const newRound: Round = {
       id: crypto.randomUUID(),
       scores,
-      timestamp: Date.now()
+      timestamp: Date.now(),
+      note,
+    };
+    setRounds([newRound, ...rounds]);
+  };
+
+  const handleAddRedZhongRound = () => {
+    const newRound: Round = {
+      id: crypto.randomUUID(),
+      scores: rzPreviewScores,
+      timestamp: Date.now(),
+      note: buildRedZhongNote(),
     };
 
     setRounds([newRound, ...rounds]);
@@ -821,19 +844,25 @@ export default function App() {
         <div className="flex bg-gray-100 p-1 rounded-xl w-fit mx-auto">
           <button
             onClick={() => setMode('manual')}
-            className={`px-6 py-2 rounded-lg text-sm font-bold transition-all ${mode === 'manual' ? 'bg-white shadow-sm text-amber-600' : 'text-gray-500 hover:text-gray-700'}`}
+            className={`px-4 sm:px-6 py-2 rounded-lg text-sm font-bold transition-all cursor-pointer ${mode === 'manual' ? 'bg-white shadow-sm text-amber-600' : 'text-gray-500 hover:text-gray-700'}`}
           >
             {t.modeManual}
           </button>
           <button
+            onClick={() => setMode('hk')}
+            className={`px-4 sm:px-6 py-2 rounded-lg text-sm font-bold transition-all cursor-pointer ${mode === 'hk' ? 'bg-white shadow-sm text-amber-600' : 'text-gray-500 hover:text-gray-700'}`}
+          >
+            {t.modeHk}
+          </button>
+          <button
             onClick={() => setMode('red-zhong')}
-            className={`px-6 py-2 rounded-lg text-sm font-bold transition-all ${mode === 'red-zhong' ? 'bg-white shadow-sm text-amber-600' : 'text-gray-500 hover:text-gray-700'}`}
+            className={`px-4 sm:px-6 py-2 rounded-lg text-sm font-bold transition-all cursor-pointer ${mode === 'red-zhong' ? 'bg-white shadow-sm text-amber-600' : 'text-gray-500 hover:text-gray-700'}`}
           >
             {t.modeRedZhong}
           </button>
         </div>
 
-        {/* Input Form / Red Zhong Calculator */}
+        {/* Input Form / HK Calculator / Red Zhong Calculator */}
         <section className="bg-white p-6 rounded-2xl shadow-md border border-gray-100 space-y-6">
           {mode === 'manual' ? (
             <>
@@ -890,6 +919,18 @@ export default function App() {
                 {t.recordRound}
               </button>
             </>
+          ) : mode === 'hk' ? (
+            <HongKongCalculator
+              lang={lang}
+              players={players}
+              scale={hkScale}
+              onScaleChange={setHkScale}
+              maxFan={hkMaxFan}
+              onMaxFanChange={setHkMaxFan}
+              discardRule={hkDiscardRule}
+              onDiscardRuleChange={setHkDiscardRule}
+              onRecordRound={handleAddHkRound}
+            />
           ) : (
             <div className="space-y-6">
               <div className="flex items-center justify-between">
@@ -961,32 +1002,38 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Red Zhong Counts for each player */}
-                <div className="space-y-2">
-                  <label className="text-sm font-bold text-gray-400 uppercase tracking-wider">{t.redZhongDouble}</label>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {players.map((p, idx) => (
-                      <div key={idx} className="flex items-center justify-between p-3 bg-gray-50 rounded-xl border border-gray-100">
-                        <span className="text-xs font-bold text-gray-600 truncate mr-2">{p.name}</span>
-                        <div className="flex gap-1">
-                          {[0, 1, 2, 3, 4].map((count) => (
-                            <button
-                              key={count}
-                              onClick={() => {
-                                const next = [...rzPlayerRedZhongs];
-                                next[idx] = count;
-                                setRzPlayerRedZhongs(next);
-                              }}
-                              className={`w-10 h-8 rounded-lg text-xs font-bold transition-all border-2 ${rzPlayerRedZhongs[idx] === count ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-gray-500 border-gray-100 hover:border-amber-200'}`}
-                            >
-                              {count}
-                            </button>
-                          ))}
+                {/* Red Zhong Counts for each player (Win only; Kongs do not multiply) */}
+                {rzAction === 'win' ? (
+                  <div className="space-y-2">
+                    <label className="text-sm font-bold text-gray-400 uppercase tracking-wider">{t.redZhongDouble}</label>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {players.map((p, idx) => (
+                        <div key={idx} className="flex items-center justify-between p-3 bg-gray-50 rounded-xl border border-gray-100">
+                          <span className="text-xs font-bold text-gray-600 truncate mr-2">{p.name}</span>
+                          <div className="flex gap-1">
+                            {[0, 1, 2, 3, 4].map((count) => (
+                              <button
+                                key={count}
+                                onClick={() => {
+                                  const next = [...rzPlayerRedZhongs];
+                                  next[idx] = count;
+                                  setRzPlayerRedZhongs(next);
+                                }}
+                                className={`w-10 h-8 rounded-lg text-xs font-bold transition-all border-2 cursor-pointer ${rzPlayerRedZhongs[idx] === count ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-gray-500 border-gray-100 hover:border-amber-200'}`}
+                              >
+                                {count}
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      ))}
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="px-3.5 py-2.5 bg-gray-50 border border-gray-100 rounded-xl text-xs text-gray-500">
+                    {t.kongNoRzTip}
+                  </div>
+                )}
 
                 {rzAction === 'win' ? (
                   <div className="space-y-6">
@@ -1062,6 +1109,31 @@ export default function App() {
                   </div>
                 )}
 
+                {/* Live Score Preview for Red Zhong */}
+                <div className="bg-amber-50/60 border border-amber-200/70 rounded-2xl p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-amber-800 uppercase tracking-wider">
+                      {t.previewScores}
+                    </span>
+                    <span className="text-[11px] font-semibold text-amber-700">
+                      {buildRedZhongNote()}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-2 text-center">
+                    {players.map((p, idx) => {
+                      const val = rzPreviewScores[idx];
+                      return (
+                        <div key={idx} className="bg-white rounded-xl py-2 px-1 border border-amber-100">
+                          <div className="text-[11px] font-bold text-gray-400 truncate">{p.name}</div>
+                          <div className={`text-base font-black ${val > 0 ? 'text-emerald-600' : val < 0 ? 'text-rose-600' : 'text-gray-400'}`}>
+                            {val > 0 ? `+${val}` : val}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <button
                   onClick={handleAddRedZhongRound}
                   className="w-full py-4 bg-amber-500 text-white rounded-xl font-bold text-lg shadow-lg hover:bg-amber-600 active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer"
@@ -1119,15 +1191,24 @@ export default function App() {
                             <span className="text-[10px] font-bold text-gray-400">#{rounds.length - rIdx}</span>
                             <span className="text-[8px] text-gray-400">{new Date(round.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                           </div>
-                          <div className="grid grid-cols-4 flex-grow gap-2">
-                            {round.scores.map((score, sIdx) => (
-                              <div key={sIdx} className="flex flex-col items-center">
-                                <span className="text-[10px] text-gray-400 uppercase font-bold truncate w-full text-center">{players[sIdx].name}</span>
-                                <span className={`font-bold ${score > 0 ? 'text-emerald-600' : score < 0 ? 'text-rose-600' : 'text-gray-400'}`}>
-                                  {score > 0 ? `+${score}` : score}
+                          <div className="flex-grow min-w-0 space-y-1.5">
+                            {round.note && (
+                              <div className="flex items-center">
+                                <span className="inline-block text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-100 px-2 py-0.5 rounded-full truncate max-w-full">
+                                  {round.note}
                                 </span>
                               </div>
-                            ))}
+                            )}
+                            <div className="grid grid-cols-4 gap-2">
+                              {round.scores.map((score, sIdx) => (
+                                <div key={sIdx} className="flex flex-col items-center">
+                                  <span className="text-[10px] text-gray-400 uppercase font-bold truncate w-full text-center">{players[sIdx].name}</span>
+                                  <span className={`font-bold ${score > 0 ? 'text-emerald-600' : score < 0 ? 'text-rose-600' : 'text-gray-400'}`}>
+                                    {score > 0 ? `+${score}` : score}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
                           </div>
                           <div className="flex gap-1">
                             <button
