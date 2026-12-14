@@ -197,6 +197,7 @@ export default function App() {
   const deletedIdsRef = useRef<string[]>([]);
   const skipNextAutoPushRef = useRef<boolean>(true);
   const isSyncingRef = useRef<boolean>(false);
+  const lastActivityRef = useRef<number>(Date.now());
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? sessions[0],
@@ -537,16 +538,27 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [sessions, syncCode, syncWithCloud]);
 
-  // Auto-refresh from cloud every 10s and immediately when switching back to this tab
+  // Smart idle-aware auto-refresh: every 30s while active, pauses after 20m idle so Neon can auto-suspend
   useEffect(() => {
+    const IDLE_PAUSE_MS = 20 * 60 * 1000; // 20 minutes
+    const markActive = () => {
+      lastActivityRef.current = Date.now();
+    };
+
+    window.addEventListener('pointerdown', markActive, { passive: true });
+    window.addEventListener('keydown', markActive, { passive: true });
+    window.addEventListener('touchstart', markActive, { passive: true });
+
     const interval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      const isIdle = Date.now() - lastActivityRef.current > IDLE_PAUSE_MS;
+      if (document.visibilityState === 'visible' && !isIdle) {
         syncWithCloud(syncCode, 'pull', { silent: true });
       }
-    }, 10000);
+    }, 30000);
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
+        lastActivityRef.current = Date.now();
         syncWithCloud(syncCode, 'pull', { silent: true });
       }
     };
@@ -554,6 +566,9 @@ export default function App() {
     return () => {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pointerdown', markActive);
+      window.removeEventListener('keydown', markActive);
+      window.removeEventListener('touchstart', markActive);
     };
   }, [syncCode, syncWithCloud]);
 
@@ -1244,56 +1259,77 @@ export default function App() {
         </AnimatePresence>
 
         {/* Live Last Updated & Sync Status Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-white rounded-xl border border-gray-200/80 shadow-xs text-xs">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-gray-600">
-            <span className="flex items-center gap-1.5 font-bold">
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  syncStatus === 'synced'
-                    ? 'bg-emerald-500'
-                    : syncStatus === 'syncing'
-                    ? 'bg-amber-400 animate-pulse'
-                    : 'bg-rose-500'
-                }`}
-              />
-              {syncStatus === 'synced'
-                ? lang === 'zh' ? '雲端已同步' : 'Synced'
-                : syncStatus === 'syncing'
-                ? lang === 'zh' ? '同步中...' : 'Syncing...'
-                : lang === 'zh' ? '連線異常' : 'Sync Error'}
-            </span>
-            <span className="flex items-center gap-1 text-gray-500">
-              <Clock size={13} className="text-amber-500" />
-              {lang === 'zh' ? '最後更新：' : 'Last updated: '}
-              <strong className="text-gray-800 font-mono">
-                {new Date(activeSession.updatedAt || activeSession.createdAt).toLocaleString([], {
-                  month: '2-digit',
-                  day: '2-digit',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  second: '2-digit',
-                })}
-              </strong>
-              <span className="text-gray-400">
-                ({formatRelativeTime(activeSession.updatedAt || activeSession.createdAt)})
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-white rounded-xl border border-gray-200/80 shadow-xs text-xs">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-gray-600">
+              <span className="flex items-center gap-1.5 font-bold">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    syncStatus === 'synced'
+                      ? 'bg-emerald-500'
+                      : syncStatus === 'syncing'
+                      ? 'bg-amber-400 animate-pulse'
+                      : 'bg-rose-500'
+                  }`}
+                />
+                {syncStatus === 'synced'
+                  ? lang === 'zh' ? '雲端已同步' : 'Synced'
+                  : syncStatus === 'syncing'
+                  ? lang === 'zh' ? '同步中...' : 'Syncing...'
+                  : lang === 'zh' ? '連線異常' : 'Sync Error'}
               </span>
-            </span>
-            {activeSession.lastUpdatedBy && (
-              <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 font-bold">
-                {lang === 'zh'
-                  ? `由 ${activeSession.lastUpdatedBy} 更新`
-                  : `by ${activeSession.lastUpdatedBy}`}
+              <span className="flex items-center gap-1 text-gray-500">
+                <Clock size={13} className="text-amber-500" />
+                {lang === 'zh' ? '最後更新：' : 'Last updated: '}
+                <strong className="text-gray-800 font-mono">
+                  {new Date(activeSession.updatedAt || activeSession.createdAt).toLocaleString([], {
+                    month: '2-digit',
+                    day: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })}
+                </strong>
+                <span className="text-gray-400">
+                  ({formatRelativeTime(activeSession.updatedAt || activeSession.createdAt)})
+                </span>
               </span>
-            )}
+              {activeSession.lastUpdatedBy && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 font-bold">
+                  {lang === 'zh'
+                    ? `由 ${activeSession.lastUpdatedBy} 更新`
+                    : `by ${activeSession.lastUpdatedBy}`}
+                </span>
+              )}
+            </div>
+            <button
+              onClick={() => {
+                lastActivityRef.current = Date.now();
+                syncWithCloud(syncCode, 'pull');
+              }}
+              disabled={syncStatus === 'syncing'}
+              className="flex items-center gap-1 px-2.5 py-1 bg-gray-50 hover:bg-amber-50 hover:text-amber-700 text-gray-600 border border-gray-200 rounded-lg font-bold transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw size={12} className={syncStatus === 'syncing' ? 'animate-spin' : ''} />
+              {lang === 'zh' ? '立即刷新' : 'Refresh'}
+            </button>
           </div>
-          <button
-            onClick={() => syncWithCloud(syncCode, 'pull')}
-            disabled={syncStatus === 'syncing'}
-            className="flex items-center gap-1 px-2.5 py-1 bg-gray-50 hover:bg-amber-50 hover:text-amber-700 text-gray-600 border border-gray-200 rounded-lg font-bold transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw size={12} className={syncStatus === 'syncing' ? 'animate-spin' : ''} />
-            {lang === 'zh' ? '立即刷新' : 'Refresh'}
-          </button>
+
+          {!authUser && syncCode === DEFAULT_SYNC_CODE && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-amber-50/70 border border-amber-200/70 rounded-xl text-xs text-amber-800">
+              <span>
+                {lang === 'zh'
+                  ? '提示：未登入的公共主牌桌紀錄將保留 7 天後自動清理；登入帳號即可永久保存所有場次與戰績。'
+                  : 'Note: Guest main table records auto-clear after 7 days. Sign in to keep all sessions & career stats permanently.'}
+              </span>
+              <button
+                onClick={() => setShowAuthModal(true)}
+                className="font-bold text-amber-700 underline hover:text-amber-900 whitespace-nowrap cursor-pointer"
+              >
+                {lang === 'zh' ? '立即登入 / 註冊' : 'Sign In / Register'}
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Summary Cards */}

@@ -50,6 +50,21 @@ async function ensureTable(sql: ReturnType<typeof neon>): Promise<void> {
   await tableReadyPromise;
 }
 
+const DEFAULT_GUEST_CODE = 'default';
+const GUEST_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+function pruneExpiredGuestSessions(
+  code: string,
+  sessions: StoredSession[]
+): { sessions: StoredSession[]; pruned: boolean } {
+  if (code !== DEFAULT_GUEST_CODE) {
+    return { sessions, pruned: false };
+  }
+  const cutoff = Date.now() - GUEST_RETENTION_MS;
+  const kept = sessions.filter((s) => (s.updatedAt || s.createdAt || 0) >= cutoff);
+  return { sessions: kept, pruned: kept.length !== sessions.length };
+}
+
 function mergeSessionArrays(
   existing: StoredSession[],
   incoming: StoredSession[],
@@ -121,7 +136,19 @@ export async function GET(request: Request): Promise<Response> {
     }
 
     const row = rows[0];
-    const sessions = Array.isArray(row.sessions_json) ? row.sessions_json : [];
+    const rawSessions = Array.isArray(row.sessions_json) ? row.sessions_json : [];
+    const { sessions, pruned } = pruneExpiredGuestSessions(code, rawSessions);
+
+    if (pruned) {
+      const now = Date.now();
+      await sql`
+        UPDATE mj_sync_groups
+        SET sessions_json = ${JSON.stringify(sessions)}::jsonb,
+            updated_at = ${now}
+        WHERE sync_code = ${code}
+      `;
+    }
+
     return Response.json({
       syncCode: code,
       sessions,
@@ -192,7 +219,8 @@ export async function POST(request: Request): Promise<Response> {
       ? rows[0].sessions_json
       : [];
 
-    const merged = mergeSessionArrays(existing, incoming, deletedIds);
+    const mergedRaw = mergeSessionArrays(existing, incoming, deletedIds);
+    const { sessions: merged } = pruneExpiredGuestSessions(code, mergedRaw);
     const now = Date.now();
     const jsonPayload = JSON.stringify(merged);
 

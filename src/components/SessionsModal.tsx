@@ -613,7 +613,7 @@ export const SessionsModal: React.FC<SessionsModalProps> = ({
                           {lastSyncedAt
                             ? `${lang === 'zh' ? '上次同步：' : 'Last synced: '}${new Date(
                                 lastSyncedAt
-                              ).toLocaleTimeString()} • ${lang === 'zh' ? '所有改動自動上傳，每 10 秒自動更新' : 'Auto-uploads & refreshes every 10s'}`
+                              ).toLocaleTimeString()} • ${lang === 'zh' ? '所有改動自動上傳，活躍時每 30 秒刷新' : 'Auto-uploads & refreshes every 30s while active'}`
                             : lang === 'zh'
                             ? '正在連線至新加坡雲端資料庫...'
                             : 'Connecting to cloud database...'}
