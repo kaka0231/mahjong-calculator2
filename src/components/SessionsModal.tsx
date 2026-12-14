@@ -4,7 +4,6 @@ import {
   FolderOpen,
   Trophy,
   Cloud,
-  CloudOff,
   Plus,
   Trash2,
   Edit2,
@@ -20,6 +19,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import type { AppMode, Language } from '../utils/mahjong';
 import {
+  DEFAULT_SYNC_CODE,
   computeCareerStats,
   generateRandomSyncCode,
   getSessionTotals,
@@ -27,7 +27,7 @@ import {
   type GameSession,
 } from '../utils/sessions';
 
-export type SyncStatus = 'offline' | 'syncing' | 'synced' | 'error';
+export type SyncStatus = 'syncing' | 'synced' | 'error';
 
 interface SessionsModalProps {
   isOpen: boolean;
@@ -44,8 +44,7 @@ interface SessionsModalProps {
   syncStatus: SyncStatus;
   syncError: string | null;
   lastSyncedAt: number | null;
-  onConnectSync: (code: string) => Promise<void>;
-  onDisconnectSync: () => void;
+  onSwitchRoom: (code: string) => Promise<void>;
   onSyncNow: () => Promise<void>;
 }
 
@@ -66,8 +65,7 @@ export const SessionsModal: React.FC<SessionsModalProps> = ({
   syncStatus,
   syncError,
   lastSyncedAt,
-  onConnectSync,
-  onDisconnectSync,
+  onSwitchRoom,
   onSyncNow,
 }) => {
   const [activeTab, setActiveTab] = useState<ModalTab>('sessions');
@@ -79,8 +77,8 @@ export const SessionsModal: React.FC<SessionsModalProps> = ({
   // Career Stats Filter
   const [modeFilter, setModeFilter] = useState<'all' | AppMode>('all');
 
-  // Cloud Sync UI State
-  const [codeInput, setCodeInput] = useState(syncCode || '');
+  // Room Switcher State
+  const [codeInput, setCodeInput] = useState('');
   const [copiedSyncLink, setCopiedSyncLink] = useState(false);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -130,6 +128,7 @@ export const SessionsModal: React.FC<SessionsModalProps> = ({
   const handleExportJson = () => {
     const payload = {
       version: 1,
+      room: syncCode,
       exportedAt: new Date().toISOString(),
       sessions,
     };
@@ -165,8 +164,8 @@ export const SessionsModal: React.FC<SessionsModalProps> = ({
       onImportBackup(list as GameSession[]);
       setBackupNotice(
         lang === 'zh'
-          ? `已成功匯入並合併 ${list.length} 個場次！`
-          : `Successfully imported and merged ${list.length} sessions!`
+          ? `已成功匯入並上傳 ${list.length} 個場次！`
+          : `Imported and uploaded ${list.length} sessions!`
       );
       setTimeout(() => setBackupNotice(null), 3500);
     } catch {
@@ -176,15 +175,17 @@ export const SessionsModal: React.FC<SessionsModalProps> = ({
   };
 
   const syncShareUrl =
-    typeof window !== 'undefined' && syncCode
-      ? `${window.location.origin}${window.location.pathname}?sync=${encodeURIComponent(syncCode)}`
+    typeof window !== 'undefined'
+      ? syncCode === DEFAULT_SYNC_CODE
+        ? `${window.location.origin}${window.location.pathname}`
+        : `${window.location.origin}${window.location.pathname}?sync=${encodeURIComponent(syncCode)}`
       : '';
 
-  const handleConnectSubmit = async () => {
+  const handleSwitchSubmit = async () => {
     const normalized = normalizeSyncCode(codeInput);
     if (normalized.length < 3) return;
-    setCodeInput(normalized);
-    await onConnectSync(normalized);
+    setCodeInput('');
+    await onSwitchRoom(normalized);
   };
 
   return (
@@ -202,7 +203,7 @@ export const SessionsModal: React.FC<SessionsModalProps> = ({
               <div className="flex items-center gap-2.5">
                 <FolderOpen className="text-amber-500" size={22} />
                 <h3 className="text-lg font-bold text-gray-900">
-                  {lang === 'zh' ? '場次管理與雲端同步' : 'Sessions & Cloud Sync'}
+                  {lang === 'zh' ? '場次管理與雲端資料庫' : 'Sessions & Cloud Database'}
                 </h3>
               </div>
               <button
@@ -231,9 +232,9 @@ export const SessionsModal: React.FC<SessionsModalProps> = ({
                 },
                 {
                   id: 'sync',
-                  icon: syncCode ? Cloud : CloudOff,
-                  zh: '雲端同步與備份',
-                  en: 'Cloud Sync',
+                  icon: Cloud,
+                  zh: '雲端桌號與備份',
+                  en: 'Cloud Table',
                 },
               ] as const).map((tab) => {
                 const Icon = tab.icon;
@@ -250,7 +251,7 @@ export const SessionsModal: React.FC<SessionsModalProps> = ({
                   >
                     <Icon size={16} />
                     <span>{lang === 'zh' ? tab.zh : tab.en}</span>
-                    {tab.id === 'sync' && syncCode && (
+                    {tab.id === 'sync' && (
                       <span
                         className={`w-2 h-2 rounded-full ${
                           syncStatus === 'synced'
@@ -456,7 +457,6 @@ export const SessionsModal: React.FC<SessionsModalProps> = ({
               {/* TAB 2: CAREER STATS */}
               {activeTab === 'stats' && (
                 <div className="space-y-4">
-                  {/* Mode Filter */}
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <div className="flex gap-1.5 flex-wrap">
                       {([
@@ -566,23 +566,21 @@ export const SessionsModal: React.FC<SessionsModalProps> = ({
                 </div>
               )}
 
-              {/* TAB 3: CLOUD SYNC & BACKUP */}
+              {/* TAB 3: CLOUD TABLE & BACKUP */}
               {activeTab === 'sync' && (
                 <div className="space-y-5">
-                  {/* Sync Status Banner */}
+                  {/* Live Cloud Status Banner */}
                   <div
                     className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
-                      syncCode
-                        ? syncStatus === 'error'
-                          ? 'bg-rose-50 border-rose-200'
-                          : 'bg-emerald-50/70 border-emerald-200'
-                        : 'bg-gray-50 border-gray-200'
+                      syncStatus === 'error'
+                        ? 'bg-rose-50 border-rose-200'
+                        : 'bg-emerald-50/70 border-emerald-200'
                     }`}
                   >
                     <div className="flex items-center gap-3">
                       {syncStatus === 'syncing' ? (
                         <Loader2 size={22} className="text-amber-500 animate-spin flex-shrink-0" />
-                      ) : syncCode ? (
+                      ) : (
                         <Cloud
                           size={22}
                           className={
@@ -591,48 +589,36 @@ export const SessionsModal: React.FC<SessionsModalProps> = ({
                               : 'text-emerald-600 flex-shrink-0'
                           }
                         />
-                      ) : (
-                        <CloudOff size={22} className="text-gray-400 flex-shrink-0" />
                       )}
                       <div>
                         <div className="text-sm font-bold text-gray-900">
-                          {syncCode
-                            ? lang === 'zh'
-                              ? `已連結雲端同步碼：${syncCode}`
-                              : `Cloud Sync Active: ${syncCode}`
-                            : lang === 'zh'
-                            ? '目前為本機離線模式'
-                            : 'Local Offline Mode'}
+                          {lang === 'zh'
+                            ? `雲端自動同步中：${syncCode === DEFAULT_SYNC_CODE ? '主牌桌 (default)' : syncCode}`
+                            : `Auto Cloud Sync: ${syncCode === DEFAULT_SYNC_CODE ? 'Main Table (default)' : syncCode}`}
                         </div>
                         <div className="text-xs text-gray-500">
-                          {syncCode
-                            ? lastSyncedAt
-                              ? `${lang === 'zh' ? '上次同步：' : 'Last synced: '}${new Date(
-                                  lastSyncedAt
-                                ).toLocaleTimeString()}`
-                              : lang === 'zh'
-                              ? '正在與雲端資料庫同步...'
-                              : 'Syncing with cloud database...'
+                          {lastSyncedAt
+                            ? `${lang === 'zh' ? '上次同步：' : 'Last synced: '}${new Date(
+                                lastSyncedAt
+                              ).toLocaleTimeString()} • ${lang === 'zh' ? '所有改動自動上傳，每 10 秒自動更新' : 'Auto-uploads & refreshes every 10s'}`
                             : lang === 'zh'
-                            ? '輸入同步碼即可跨手機與電腦自動同步所有場次。'
-                            : 'Enter a sync code to automatically sync all sessions across devices.'}
+                            ? '正在連線至新加坡雲端資料庫...'
+                            : 'Connecting to cloud database...'}
                         </div>
                       </div>
                     </div>
 
-                    {syncCode && (
-                      <button
-                        onClick={() => onSyncNow()}
-                        disabled={syncStatus === 'syncing'}
-                        className="px-3 py-1.5 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      >
-                        <RefreshCw
-                          size={14}
-                          className={syncStatus === 'syncing' ? 'animate-spin' : ''}
-                        />
-                        {lang === 'zh' ? '立即同步' : 'Sync Now'}
-                      </button>
-                    )}
+                    <button
+                      onClick={() => onSyncNow()}
+                      disabled={syncStatus === 'syncing'}
+                      className="px-3 py-1.5 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        size={14}
+                        className={syncStatus === 'syncing' ? 'animate-spin' : ''}
+                      />
+                      {lang === 'zh' ? '立即刷新' : 'Refresh'}
+                    </button>
                   </div>
 
                   {syncError && (
@@ -642,108 +628,101 @@ export const SessionsModal: React.FC<SessionsModalProps> = ({
                     </div>
                   )}
 
-                  {/* Connect or Connected View */}
-                  {!syncCode ? (
-                    <div className="space-y-3 bg-white p-4 rounded-2xl border border-gray-100">
-                      <label className="text-xs font-bold text-gray-500 uppercase tracking-wider block">
-                        {lang === 'zh'
-                          ? '輸入或產生同步碼（3–40 字元，英數 / - / _）'
-                          : 'Enter or Generate Sync Code (3–40 chars)'}
-                      </label>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={codeInput}
-                          onChange={(e) => setCodeInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleConnectSubmit();
-                          }}
-                          placeholder={lang === 'zh' ? '例如：kakit-mj' : 'e.g. kakit-mj'}
-                          className="flex-1 px-3.5 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm font-mono outline-none focus:bg-white focus:ring-2 focus:ring-amber-500"
-                        />
-                        <button
-                          onClick={() => setCodeInput(generateRandomSyncCode())}
-                          className="px-3 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                        >
-                          <Sparkles size={14} />
-                          {lang === 'zh' ? '隨機產生' : 'Random'}
-                        </button>
-                      </div>
-                      <button
-                        onClick={handleConnectSubmit}
-                        disabled={normalizeSyncCode(codeInput).length < 3 || syncStatus === 'syncing'}
-                        className="w-full py-3 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white rounded-xl font-bold text-sm transition-colors cursor-pointer"
-                      >
-                        {lang === 'zh' ? '連接雲端並合併同步' : 'Connect & Merge Cloud Data'}
-                      </button>
-                      <p className="text-[11px] text-gray-400">
-                        {lang === 'zh'
-                          ? '放心：初次連線會自動合併本機與雲端的場次，不會覆蓋遺失舊紀錄。'
-                          : 'Safe merge: connecting merges local and cloud sessions without losing data.'}
-                      </p>
+                  {/* Share Live Table QR */}
+                  <div className="space-y-3 bg-white p-4 rounded-2xl border border-gray-100">
+                    <div className="text-xs font-bold text-gray-500 uppercase tracking-wider">
+                      {lang === 'zh' ? '即時同步連結與 QR Code' : 'Live Sync Link & QR Code'}
                     </div>
-                  ) : (
-                    <div className="space-y-4 bg-white p-4 rounded-2xl border border-gray-100">
-                      <div className="text-xs font-bold text-gray-500 uppercase tracking-wider">
-                        {lang === 'zh'
-                          ? '跨裝置同步連結與 QR Code'
-                          : 'Cross-Device Sync Link & QR Code'}
-                      </div>
-                      <div className="flex flex-col sm:flex-row items-center gap-4">
-                        <img
-                          src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(
-                            syncShareUrl
-                          )}`}
-                          alt="Sync QR Code"
-                          className="w-32 h-32 rounded-xl border border-gray-100 bg-white p-1.5 flex-shrink-0"
-                          referrerPolicy="no-referrer"
-                        />
-                        <div className="flex-1 w-full space-y-2.5">
-                          <p className="text-xs text-gray-500">
-                            {lang === 'zh'
-                              ? '用另一支手機掃描 QR Code 或打開連結，即可自動綁定同一組同步碼並同步所有場次。'
-                              : 'Scan on another phone or open this link to sync all sessions automatically.'}
-                          </p>
-                          <div className="flex gap-2">
-                            <input
-                              type="text"
-                              readOnly
-                              value={syncShareUrl}
-                              onClick={(e) => (e.target as HTMLInputElement).select()}
-                              className="flex-1 px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-mono text-gray-600 truncate outline-none"
-                            />
-                            <button
-                              onClick={() => {
-                                navigator.clipboard.writeText(syncShareUrl);
-                                setCopiedSyncLink(true);
-                                setTimeout(() => setCopiedSyncLink(false), 2000);
-                              }}
-                              className="px-3 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                            >
-                              {copiedSyncLink ? <Check size={14} /> : <Copy size={14} />}
-                              {copiedSyncLink
-                                ? lang === 'zh' ? '已複製' : 'Copied'
-                                : lang === 'zh' ? '複製' : 'Copy'}
-                            </button>
-                          </div>
+                    <div className="flex flex-col sm:flex-row items-center gap-4">
+                      <img
+                        src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(
+                          syncShareUrl
+                        )}`}
+                        alt="Live Table QR Code"
+                        className="w-32 h-32 rounded-xl border border-gray-100 bg-white p-1.5 flex-shrink-0"
+                        referrerPolicy="no-referrer"
+                      />
+                      <div className="flex-1 w-full space-y-2.5">
+                        <p className="text-xs text-gray-500">
+                          {lang === 'zh'
+                            ? '任何人掃描 QR Code 或打開連結，就能立即看到所有最新分數並自動即時更新。'
+                            : 'Anyone who scans or opens this link sees all live scores and automatic updates.'}
+                        </p>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            readOnly
+                            value={syncShareUrl}
+                            onClick={(e) => (e.target as HTMLInputElement).select()}
+                            className="flex-1 px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-mono text-gray-600 truncate outline-none"
+                          />
                           <button
                             onClick={() => {
-                              onDisconnectSync();
-                              setCodeInput('');
+                              navigator.clipboard.writeText(syncShareUrl);
+                              setCopiedSyncLink(true);
+                              setTimeout(() => setCopiedSyncLink(false), 2000);
                             }}
-                            className="text-xs font-bold text-rose-600 hover:text-rose-700 cursor-pointer"
+                            className="px-3 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer"
                           >
-                            {lang === 'zh' ? '中斷此裝置的雲端同步（保留本機資料）' : 'Disconnect Cloud Sync (Keep local data)'}
+                            {copiedSyncLink ? <Check size={14} /> : <Copy size={14} />}
+                            {copiedSyncLink
+                              ? lang === 'zh' ? '已複製' : 'Copied'
+                              : lang === 'zh' ? '複製' : 'Copy'}
                           </button>
                         </div>
                       </div>
                     </div>
-                  )}
+                  </div>
 
-                  {/* Local JSON Backup */}
-                  <div className="pt-4 border-t border-gray-100 space-y-3">
+                  {/* Optional: Switch to another Table/Group */}
+                  <div className="space-y-3 bg-gray-50/70 p-4 rounded-2xl border border-gray-100">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">
+                        {lang === 'zh'
+                          ? '切換其他桌號／獨立群組（選用）'
+                          : 'Switch to Another Table / Group (Optional)'}
+                      </label>
+                      {syncCode !== DEFAULT_SYNC_CODE && (
+                        <button
+                          onClick={() => onSwitchRoom(DEFAULT_SYNC_CODE)}
+                          className="text-xs font-bold text-amber-600 hover:text-amber-700 cursor-pointer"
+                        >
+                          {lang === 'zh' ? '切回主牌桌 (default)' : 'Back to Main Table'}
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={codeInput}
+                        onChange={(e) => setCodeInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleSwitchSubmit();
+                        }}
+                        placeholder={lang === 'zh' ? '輸入自訂桌號（例：friday-mj）' : 'Custom room code (e.g. friday-mj)'}
+                        className="flex-1 px-3.5 py-2 bg-white border border-gray-200 rounded-xl text-sm font-mono outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                      <button
+                        onClick={() => setCodeInput(generateRandomSyncCode())}
+                        className="px-3 py-2 bg-white border border-gray-200 hover:bg-gray-100 text-gray-700 rounded-xl text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                      >
+                        <Sparkles size={14} />
+                        {lang === 'zh' ? '隨機' : 'Random'}
+                      </button>
+                      <button
+                        onClick={handleSwitchSubmit}
+                        disabled={normalizeSyncCode(codeInput).length < 3 || syncStatus === 'syncing'}
+                        className="px-4 py-2 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white rounded-xl font-bold text-xs whitespace-nowrap cursor-pointer"
+                      >
+                        {lang === 'zh' ? '切換' : 'Switch'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* JSON Backup */}
+                  <div className="pt-2 border-t border-gray-100 space-y-3">
                     <div className="text-xs font-bold text-gray-500 uppercase tracking-wider">
-                      {lang === 'zh' ? '本機 JSON 備份（選用）' : 'Local JSON Backup (Optional)'}
+                      {lang === 'zh' ? 'JSON 檔案備份（選用）' : 'JSON Backup (Optional)'}
                     </div>
                     <input
                       ref={fileInputRef}
@@ -765,7 +744,7 @@ export const SessionsModal: React.FC<SessionsModalProps> = ({
                         className="flex-1 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <Upload size={15} />
-                        {lang === 'zh' ? '匯入並合併備份檔' : 'Import & Merge (.json)'}
+                        {lang === 'zh' ? '匯入並上傳備份檔' : 'Import & Upload (.json)'}
                       </button>
                     </div>
                     {backupNotice && (

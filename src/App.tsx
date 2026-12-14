@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { Plus, Trash2, RotateCcw, UserPlus, History, Trophy, AlertCircle, Coins, ArrowRight, Languages, ChevronDown, ChevronUp, Share2, Edit2, Check, QrCode, TrendingUp, FolderOpen, Cloud, CloudOff } from 'lucide-react';
+import { Plus, Trash2, RotateCcw, UserPlus, History, Trophy, AlertCircle, Coins, ArrowRight, Languages, ChevronDown, ChevronUp, Share2, Edit2, Check, QrCode, TrendingUp, FolderOpen, Cloud, Loader2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend } from 'recharts';
 import { HongKongCalculator } from './components/HongKongCalculator';
@@ -15,12 +15,14 @@ import {
 } from './utils/mahjong';
 import {
   ACTIVE_SESSION_STORAGE_KEY,
+  DEFAULT_SYNC_CODE,
   SESSIONS_STORAGE_KEY,
   SYNC_CODE_STORAGE_KEY,
   createNewSession,
-  loadInitialSessions,
+  loadCachedSessions,
   mergeSessions,
   normalizeSyncCode,
+  pickBestActiveSessionId,
   type GameSession,
   type Player,
   type Round,
@@ -70,10 +72,10 @@ const translations = {
     editRound: '編輯局數',
     saveChanges: '儲存修改',
     balanceAlert: '分數總和必須為 0 以保持平衡！',
-    shareGame: '分享數據',
+    shareGame: '即時分享',
     shareConfirm: '檢測到分享的記分數據！是否要匯入這些數據並覆蓋目前的紀錄？',
     shareSuccess: '連結已複製到剪貼簿！',
-    qrCodeTip: '讓其他玩家掃描 QR Code 或複製連結，即可一齊查看及試用數據！',
+    qrCodeTip: '最新數據已自動上傳雲端！牌友掃描 QR Code 或打開連結即可同步查看即時分數。',
     loadShare: '匯入數據',
     ignoreShare: '忽略',
     loadingSharedData: '載入分享數據中...',
@@ -129,10 +131,10 @@ const translations = {
     editRound: 'Edit Round',
     saveChanges: 'Save Changes',
     balanceAlert: 'The sum of scores must be 0 to keep balance!',
-    shareGame: 'Share Game',
+    shareGame: 'Live Share',
     shareConfirm: 'Shared game data detected! Do you want to import this data and overwrite your current records?',
     shareSuccess: 'Link copied to clipboard!',
-    qrCodeTip: 'Scan the QR Code or copy the link to share and preview scores!',
+    qrCodeTip: 'Latest scores are synced to the cloud! Scan the QR Code or open the link to view live updates.',
     loadShare: 'Import',
     ignoreShare: 'Ignore',
     loadingSharedData: 'Loading shared data...',
@@ -153,27 +155,34 @@ export default function App() {
     return (saved as Language) || 'zh';
   });
 
-  // Multi-session state (seamlessly migrates legacy single-session data)
-  const initialSessionBundle = useMemo(() => loadInitialSessions(lang), []);
+  // Multi-session state (cloud-first with fast localStorage cache)
+  const initialSessionBundle = useMemo(() => loadCachedSessions(lang), []);
   const [sessions, setSessions] = useState<GameSession[]>(initialSessionBundle.sessions);
   const [activeSessionId, setActiveSessionId] = useState<string>(initialSessionBundle.activeSessionId);
   const [showSessionsModal, setShowSessionsModal] = useState(false);
 
-  // Cloud Sync state (Neon Postgres via /api/sessions)
+  // Always-on Cloud Sync state (Neon Postgres via /api/sessions)
   const [syncCode, setSyncCode] = useState<string>(() => {
-    const saved = typeof window !== 'undefined' ? localStorage.getItem(SYNC_CODE_STORAGE_KEY) : null;
-    return saved ? normalizeSyncCode(saved) : '';
+    if (typeof window === 'undefined') return DEFAULT_SYNC_CODE;
+    const urlSync = normalizeSyncCode(new URLSearchParams(window.location.search).get('sync') || '');
+    if (urlSync.length >= 3) {
+      localStorage.setItem(SYNC_CODE_STORAGE_KEY, urlSync);
+      return urlSync;
+    }
+    const saved = normalizeSyncCode(localStorage.getItem(SYNC_CODE_STORAGE_KEY) || '');
+    return saved.length >= 3 ? saved : DEFAULT_SYNC_CODE;
   });
-  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() =>
-    typeof window !== 'undefined' && localStorage.getItem(SYNC_CODE_STORAGE_KEY) ? 'syncing' : 'offline'
-  );
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('syncing');
   const [syncError, setSyncError] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
 
   const sessionsRef = useRef<GameSession[]>(sessions);
   sessionsRef.current = sessions;
+  const activeSessionIdRef = useRef<string>(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
   const deletedIdsRef = useRef<string[]>([]);
   const skipNextAutoPushRef = useRef<boolean>(true);
+  const isSyncingRef = useRef<boolean>(false);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? sessions[0],
@@ -314,12 +323,21 @@ export default function App() {
     localStorage.setItem('mj-lang', lang);
   }, [lang]);
 
-  // Cloud Sync helpers (Neon Postgres)
+  // Always-on Cloud Sync helpers (Neon Postgres)
   const syncWithCloud = useCallback(
-    async (code: string, modeType: 'push' | 'pull' = 'push') => {
+    async (
+      code: string,
+      modeType: 'push' | 'pull' = 'push',
+      options?: { replaceLocal?: boolean; silent?: boolean }
+    ) => {
       const cleanCode = normalizeSyncCode(code);
       if (cleanCode.length < 3) return;
-      setSyncStatus('syncing');
+      if (options?.silent && isSyncingRef.current) return;
+
+      isSyncingRef.current = true;
+      if (!options?.silent) {
+        setSyncStatus('syncing');
+      }
       setSyncError(null);
 
       try {
@@ -342,8 +360,8 @@ export default function App() {
           if (data?.error === 'MISSING_DATABASE_URL') {
             setSyncError(
               lang === 'zh'
-                ? '尚未連結雲端資料庫。請在 Vercel 後台 → Storage → 新增免費 Neon Postgres，連結專案後重新部署即可啟用！'
-                : 'Cloud database not connected yet. Add free Neon Postgres in Vercel Dashboard → Storage and redeploy.'
+                ? '尚未連結雲端資料庫。請在 Vercel 後台 → Storage → 連結 Neon Postgres 後重新部署。'
+                : 'Cloud database not connected yet. Link Neon Postgres in Vercel Dashboard → Storage and redeploy.'
             );
           } else {
             setSyncError(
@@ -355,57 +373,64 @@ export default function App() {
         }
 
         const remoteSessions: GameSession[] = Array.isArray(data.sessions) ? data.sessions : [];
-        const merged = mergeSessions(sessionsRef.current, remoteSessions, deletedIdsRef.current);
+        let nextSessions: GameSession[];
+
+        if (options?.replaceLocal) {
+          nextSessions =
+            remoteSessions.length > 0 ? remoteSessions : [createNewSession(lang)];
+        } else {
+          nextSessions = mergeSessions(
+            sessionsRef.current,
+            remoteSessions,
+            deletedIdsRef.current
+          );
+          if (nextSessions.length === 0) {
+            nextSessions = [createNewSession(lang)];
+          }
+        }
 
         if (modeType === 'push') {
           deletedIdsRef.current = [];
         }
 
-        if (merged.length > 0) {
-          skipNextAutoPushRef.current = true;
-          setSessions(merged);
-          setActiveSessionId((curr) => (merged.some((s) => s.id === curr) ? curr : merged[0].id));
-        }
+        const nextActiveId = pickBestActiveSessionId(nextSessions, activeSessionIdRef.current);
 
+        skipNextAutoPushRef.current = true;
+        setSessions(nextSessions);
+        setActiveSessionId(nextActiveId);
         setSyncStatus('synced');
         setLastSyncedAt(Date.now());
       } catch {
         setSyncStatus('error');
         setSyncError(
           lang === 'zh'
-            ? '無法連線至雲端同步 API（本機資料仍已安全保存）。'
-            : 'Unable to reach cloud sync API (your local data is safely saved).'
+            ? '暫時無法連線至雲端資料庫，稍後會自動重試。'
+            : 'Temporarily unable to reach cloud database. Will retry automatically.'
         );
+      } finally {
+        isSyncingRef.current = false;
       }
     },
     [lang]
   );
 
-  // Connect to a sync code (saves to localStorage & merges immediately)
-  const handleConnectSync = useCallback(
+  // Switch to another cloud room/table code
+  const handleSwitchRoom = useCallback(
     async (code: string) => {
       const clean = normalizeSyncCode(code);
       if (clean.length < 3) return;
       localStorage.setItem(SYNC_CODE_STORAGE_KEY, clean);
+      deletedIdsRef.current = [];
       setSyncCode(clean);
-      await syncWithCloud(clean, 'push');
+      await syncWithCloud(clean, 'pull', { replaceLocal: true });
     },
     [syncWithCloud]
   );
 
-  const handleDisconnectSync = useCallback(() => {
-    localStorage.removeItem(SYNC_CODE_STORAGE_KEY);
-    setSyncCode('');
-    setSyncStatus('offline');
-    setSyncError(null);
-    setLastSyncedAt(null);
-  }, []);
-
-  // Auto-sync on mount (including ?sync=<code> URL param) and when tab regains focus
+  // Initial cloud sync on mount (and strip ?sync= from URL cleanly)
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
-    const urlSyncCode = normalizeSyncCode(urlParams.get('sync') || '');
-    if (urlSyncCode.length >= 3) {
+    if (urlParams.has('sync')) {
       urlParams.delete('sync');
       const remaining = urlParams.toString();
       window.history.replaceState(
@@ -413,39 +438,44 @@ export default function App() {
         document.title,
         remaining ? `${window.location.pathname}?${remaining}` : window.location.pathname
       );
-      handleConnectSync(urlSyncCode);
-      return;
     }
 
-    if (syncCode) {
-      syncWithCloud(syncCode, 'push');
-    }
+    // If this device had no cached data, pull from cloud first so we don't upload an empty placeholder
+    const initialMode = initialSessionBundle.hadCachedData ? 'push' : 'pull';
+    syncWithCloud(syncCode, initialMode);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Debounced auto-push whenever sessions change while connected
+  // Auto-upload to Neon Postgres shortly after any local edit (350ms debounce)
   useEffect(() => {
-    if (!syncCode) return;
     if (skipNextAutoPushRef.current) {
       skipNextAutoPushRef.current = false;
       return;
     }
     const timer = setTimeout(() => {
       syncWithCloud(syncCode, 'push');
-    }, 1200);
+    }, 350);
     return () => clearTimeout(timer);
   }, [sessions, syncCode, syncWithCloud]);
 
-  // Refresh from cloud when switching back to this browser tab
+  // Auto-refresh from cloud every 10s and immediately when switching back to this tab
   useEffect(() => {
-    if (!syncCode) return;
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        syncWithCloud(syncCode, 'pull', { silent: true });
+      }
+    }, 10000);
+
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        syncWithCloud(syncCode, 'pull');
+        syncWithCloud(syncCode, 'pull', { silent: true });
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [syncCode, syncWithCloud]);
 
   // Session management handlers
@@ -627,15 +657,12 @@ export default function App() {
   };
 
   const handleShareGame = () => {
-    const stateToShare = {
-      players,
-      rounds,
-      chipValue,
-      mode
-    };
-    const jsonStr = JSON.stringify(stateToShare);
-    const b64 = btoa(unescape(encodeURIComponent(jsonStr)));
-    const url = `${window.location.origin}${window.location.pathname}?share=${b64}`;
+    // Ensure latest scores are immediately uploaded before sharing
+    syncWithCloud(syncCode, 'push');
+    const url =
+      syncCode === DEFAULT_SYNC_CODE
+        ? `${window.location.origin}${window.location.pathname}`
+        : `${window.location.origin}${window.location.pathname}?sync=${encodeURIComponent(syncCode)}`;
     setShareUrl(url);
     setCopied(false);
     setShowShareModal(true);
@@ -731,25 +758,19 @@ export default function App() {
           <div className="flex flex-wrap gap-2">
             <button
               onClick={() => setShowSessionsModal(true)}
-              className="flex items-center gap-2 px-3.5 py-2 bg-white border border-amber-300 text-amber-800 rounded-lg hover:bg-amber-50 transition-colors shadow-sm text-sm font-bold cursor-pointer max-w-[220px]"
-              title={lang === 'zh' ? '場次管理、跨場戰績與雲端同步' : 'Sessions, Career Stats & Cloud Sync'}
+              className="flex items-center gap-2 px-3.5 py-2 bg-white border border-amber-300 text-amber-800 rounded-lg hover:bg-amber-50 transition-colors shadow-sm text-sm font-bold cursor-pointer max-w-[240px]"
+              title={lang === 'zh' ? '場次管理、跨場戰績與雲端資料庫' : 'Sessions, Career Stats & Cloud DB'}
             >
               <FolderOpen size={17} className="text-amber-500 flex-shrink-0" />
               <span className="truncate">{activeSession.title}</span>
               <span className="flex items-center flex-shrink-0">
-                {syncCode ? (
+                {syncStatus === 'syncing' ? (
+                  <Loader2 size={14} className="text-amber-500 animate-spin" />
+                ) : (
                   <Cloud
                     size={14}
-                    className={
-                      syncStatus === 'synced'
-                        ? 'text-emerald-500'
-                        : syncStatus === 'syncing'
-                        ? 'text-amber-500 animate-pulse'
-                        : 'text-rose-500'
-                    }
+                    className={syncStatus === 'synced' ? 'text-emerald-500' : 'text-rose-500'}
                   />
-                ) : (
-                  <CloudOff size={14} className="text-gray-400" />
                 )}
               </span>
             </button>
@@ -784,7 +805,7 @@ export default function App() {
           </div>
         </header>
 
-        {/* Sessions & Cloud Sync Modal */}
+        {/* Sessions & Cloud Database Modal */}
         <SessionsModal
           isOpen={showSessionsModal}
           onClose={() => setShowSessionsModal(false)}
@@ -803,8 +824,7 @@ export default function App() {
           syncStatus={syncStatus}
           syncError={syncError}
           lastSyncedAt={lastSyncedAt}
-          onConnectSync={handleConnectSync}
-          onDisconnectSync={handleDisconnectSync}
+          onSwitchRoom={handleSwitchRoom}
           onSyncNow={() => syncWithCloud(syncCode, 'push')}
         />
 

@@ -38,6 +38,7 @@ export interface PlayerCareerStat {
 export const SESSIONS_STORAGE_KEY = 'mj-sessions-v1';
 export const ACTIVE_SESSION_STORAGE_KEY = 'mj-active-session-id';
 export const SYNC_CODE_STORAGE_KEY = 'mj-sync-code';
+export const DEFAULT_SYNC_CODE = 'default';
 
 export function normalizeSyncCode(raw: string): string {
   return raw
@@ -97,13 +98,23 @@ export function createNewSession(
   };
 }
 
-export function loadInitialSessions(lang: Language): {
+/** Check if a session is just an untouched empty placeholder session */
+export function isEmptyPlaceholderSession(session: GameSession): boolean {
+  if (session.rounds.length > 0) return false;
+  return session.players.every((p, idx) => {
+    const n = p.name.trim();
+    return n === `玩家 ${idx + 1}` || n === `Player ${idx + 1}`;
+  });
+}
+
+export function loadCachedSessions(lang: Language): {
   sessions: GameSession[];
   activeSessionId: string;
+  hadCachedData: boolean;
 } {
   if (typeof window === 'undefined') {
     const initial = createNewSession(lang);
-    return { sessions: [initial], activeSessionId: initial.id };
+    return { sessions: [initial], activeSessionId: initial.id, hadCachedData: false };
   }
 
   try {
@@ -116,11 +127,15 @@ export function loadInitialSessions(lang: Language): {
           savedActiveId && parsed.some((s: GameSession) => s.id === savedActiveId)
             ? savedActiveId
             : parsed[0].id;
-        return { sessions: parsed as GameSession[], activeSessionId: validActive };
+        return {
+          sessions: parsed as GameSession[],
+          activeSessionId: validActive,
+          hadCachedData: true,
+        };
       }
     }
   } catch (e) {
-    console.error('Failed to parse saved sessions:', e);
+    console.error('Failed to parse cached sessions:', e);
   }
 
   // Seamless migration from legacy single-session localStorage keys
@@ -148,24 +163,27 @@ export function loadInitialSessions(lang: Language): {
     console.error('Failed to migrate legacy data:', e);
   }
 
-  const now = Date.now();
-  const earliestRoundTs =
-    legacyRounds.length > 0
-      ? Math.min(...legacyRounds.map((r) => r.timestamp || now))
-      : now;
+  if (legacyRounds.length > 0 || legacyPlayers) {
+    const now = Date.now();
+    const earliestRoundTs =
+      legacyRounds.length > 0
+        ? Math.min(...legacyRounds.map((r) => r.timestamp || now))
+        : now;
+    const migrated: GameSession = {
+      id: crypto.randomUUID(),
+      title: formatDefaultSessionTitle(lang, earliestRoundTs),
+      createdAt: earliestRoundTs,
+      updatedAt: now,
+      players: legacyPlayers || getDefaultPlayers(lang),
+      rounds: legacyRounds,
+      chipValue: legacyChipValue,
+      mode: legacyMode,
+    };
+    return { sessions: [migrated], activeSessionId: migrated.id, hadCachedData: true };
+  }
 
-  const migrated: GameSession = {
-    id: crypto.randomUUID(),
-    title: formatDefaultSessionTitle(lang, earliestRoundTs),
-    createdAt: earliestRoundTs,
-    updatedAt: now,
-    players: legacyPlayers || getDefaultPlayers(lang),
-    rounds: legacyRounds,
-    chipValue: legacyChipValue,
-    mode: legacyMode,
-  };
-
-  return { sessions: [migrated], activeSessionId: migrated.id };
+  const fresh = createNewSession(lang);
+  return { sessions: [fresh], activeSessionId: fresh.id, hadCachedData: false };
 }
 
 export function mergeSessions(
@@ -176,13 +194,19 @@ export function mergeSessions(
   const deletedSet = new Set(deletedIds);
   const map = new Map<string, GameSession>();
 
+  // If remote already has sessions, ignore untouched empty local placeholder sessions
+  const effectiveLocal =
+    remote.length > 0
+      ? local.filter((s) => !isEmptyPlaceholderSession(s))
+      : local;
+
   for (const s of remote) {
     if (s && s.id && !deletedSet.has(s.id)) {
       map.set(s.id, s);
     }
   }
 
-  for (const s of local) {
+  for (const s of effectiveLocal) {
     if (!s || !s.id || deletedSet.has(s.id)) continue;
     const prev = map.get(s.id);
     if (!prev || (s.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) {
@@ -191,6 +215,21 @@ export function mergeSessions(
   }
 
   return Array.from(map.values()).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+}
+
+export function pickBestActiveSessionId(
+  sessions: GameSession[],
+  currentActiveId: string
+): string {
+  if (sessions.length === 0) return currentActiveId;
+  const current = sessions.find((s) => s.id === currentActiveId);
+  if (current && !isEmptyPlaceholderSession(current)) {
+    return current.id;
+  }
+  // Prefer the most recently updated session that has actual rounds
+  const withRounds = sessions.find((s) => s.rounds.length > 0);
+  if (withRounds) return withRounds.id;
+  return sessions[0].id;
 }
 
 export function getSessionTotals(session: GameSession): number[] {
