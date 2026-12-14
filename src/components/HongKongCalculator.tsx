@@ -7,6 +7,7 @@ import {
   type HkDiscardRule,
   type HkMaxFan,
   type HkScoringScale,
+  type HkTenFanBase,
   type HkWinnerEntry,
   type HkWinType,
   type Language,
@@ -24,6 +25,8 @@ interface HongKongCalculatorProps {
   onScaleChange: (scale: HkScoringScale) => void;
   maxFan: HkMaxFan;
   onMaxFanChange: (maxFan: HkMaxFan) => void;
+  tenFanBase: HkTenFanBase;
+  onTenFanBaseChange: (base: HkTenFanBase) => void;
   discardRule: HkDiscardRule;
   onDiscardRuleChange: (rule: HkDiscardRule) => void;
   onRecordRound: (scores: number[], note: string) => void;
@@ -36,6 +39,8 @@ export const HongKongCalculator: React.FC<HongKongCalculatorProps> = ({
   onScaleChange,
   maxFan,
   onMaxFanChange,
+  tenFanBase,
+  onTenFanBaseChange,
   discardRule,
   onDiscardRuleChange,
   onRecordRound,
@@ -91,13 +96,14 @@ export const HongKongCalculator: React.FC<HongKongCalculatorProps> = ({
         winType,
         scale,
         maxFan,
+        tenFanBase,
         discardRule,
         winner,
         fan: winType === 'false-win' ? falseWinFan : fan,
         discarder,
         discardWinners,
       }),
-    [winType, scale, maxFan, discardRule, winner, fan, falseWinFan, discarder, discardWinners]
+    [winType, scale, maxFan, tenFanBase, discardRule, winner, fan, falseWinFan, discarder, discardWinners]
   );
 
   const canRecord = useMemo(() => {
@@ -269,7 +275,7 @@ export const HongKongCalculator: React.FC<HongKongCalculatorProps> = ({
       )}
 
       {/* Table Rules Configuration Bar */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-gray-50 p-3.5 rounded-xl border border-gray-100">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-gray-50 p-3.5 rounded-xl border border-gray-100">
         {/* Scale */}
         <div className="space-y-1.5">
           <label className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block">
@@ -312,6 +318,28 @@ export const HongKongCalculator: React.FC<HongKongCalculatorProps> = ({
                 }`}
               >
                 {cap}{lang === 'zh' ? '番' : 'F'}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* 10-Fan Base Tier (128 / 256 / 512) */}
+        <div className="space-y-1.5">
+          <label className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block">
+            {lang === 'zh' ? '10番檔位' : '10-Fan Base'}
+          </label>
+          <div className="flex gap-1">
+            {([128, 256, 512] as const).map((tier) => (
+              <button
+                key={tier}
+                onClick={() => onTenFanBaseChange(tier)}
+                className={`flex-1 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                  tenFanBase === tier
+                    ? 'bg-amber-500 text-white border-amber-500'
+                    : 'bg-white text-gray-600 border-gray-200 hover:border-amber-200'
+                }`}
+              >
+                {tier}
               </button>
             ))}
           </div>
@@ -422,7 +450,7 @@ export const HongKongCalculator: React.FC<HongKongCalculatorProps> = ({
                 {lang === 'zh' ? '番數（3番起胡高亮）' : 'Fan (3+ highlighted)'}
               </label>
               <span className="text-xs font-bold text-amber-600 bg-amber-50 px-2.5 py-1 rounded-full">
-                {fan}{lang === 'zh' ? '番' : 'F'} • {lang === 'zh' ? '每家' : 'Each'} {getHkBaseScore(fan, scale, maxFan)}
+                {fan}{lang === 'zh' ? '番' : 'F'} • {lang === 'zh' ? '每家' : 'Each'} {getHkBaseScore(fan, scale, maxFan, tenFanBase)}
               </span>
             </div>
             <div className="grid grid-cols-5 sm:grid-cols-7 gap-1.5">
@@ -443,7 +471,7 @@ export const HongKongCalculator: React.FC<HongKongCalculatorProps> = ({
                   >
                     <span>{f}{lang === 'zh' ? '番' : 'F'}</span>
                     <span className={`text-[10px] ${isSelected ? 'text-amber-100' : 'text-gray-400'}`}>
-                      {getHkBaseScore(f, scale, maxFan)}
+                      {getHkBaseScore(f, scale, maxFan, tenFanBase)}
                     </span>
                   </button>
                 );
@@ -526,7 +554,7 @@ export const HongKongCalculator: React.FC<HongKongCalculatorProps> = ({
                     {players[entry.playerIdx]?.name} — {lang === 'zh' ? '番數' : 'Fan'}
                   </span>
                   <span className="text-xs font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full">
-                    {entry.fan}{lang === 'zh' ? '番' : 'F'} • {lang === 'zh' ? '收' : 'Win'} +{getHkBaseScore(entry.fan, scale, maxFan) * 2}
+                    {entry.fan}{lang === 'zh' ? '番' : 'F'} • {lang === 'zh' ? '收' : 'Win'} +{getHkBaseScore(entry.fan, scale, maxFan, tenFanBase) * 2}
                   </span>
                 </div>
                 <div className="grid grid-cols-5 sm:grid-cols-7 gap-1.5">
@@ -609,7 +637,7 @@ export const HongKongCalculator: React.FC<HongKongCalculatorProps> = ({
                 {lang === 'zh' ? '番數' : 'Fan'}
               </label>
               <span className="text-xs font-bold text-amber-600 bg-amber-50 px-2.5 py-1 rounded-full">
-                {fan}{lang === 'zh' ? '番' : 'F'} • {lang === 'zh' ? '包賠' : 'Total'} {getHkBaseScore(fan, scale, maxFan) * 3}
+                {fan}{lang === 'zh' ? '番' : 'F'} • {lang === 'zh' ? '包賠' : 'Total'} {getHkBaseScore(fan, scale, maxFan, tenFanBase) * 3}
               </span>
             </div>
             <div className="grid grid-cols-5 sm:grid-cols-7 gap-1.5">
@@ -662,7 +690,7 @@ export const HongKongCalculator: React.FC<HongKongCalculatorProps> = ({
                 {lang === 'zh' ? '賠償番數（預設滿胡，可調整）' : 'Penalty Fan (Defaults to Max)'}
               </label>
               <span className="text-xs font-bold text-rose-600 bg-rose-50 px-2.5 py-1 rounded-full">
-                {falseWinFan}{lang === 'zh' ? '番' : 'F'} • {lang === 'zh' ? '每家收' : 'Each'} +{getHkBaseScore(falseWinFan, scale, maxFan)}
+                {falseWinFan}{lang === 'zh' ? '番' : 'F'} • {lang === 'zh' ? '每家收' : 'Each'} +{getHkBaseScore(falseWinFan, scale, maxFan, tenFanBase)}
               </span>
             </div>
             <div className="grid grid-cols-5 sm:grid-cols-7 gap-1.5">

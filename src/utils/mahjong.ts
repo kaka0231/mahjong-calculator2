@@ -5,6 +5,7 @@ export type HkScoringScale = 'half-spicy' | 'full-spicy';
 export type HkDiscardRule = 'full' | 'half';
 export type HkWinType = 'self-drawn' | 'discard' | 'bao' | 'false-win';
 export type HkMaxFan = 8 | 10 | 13;
+export type HkTenFanBase = 128 | 256 | 512;
 
 export interface HkWinnerEntry {
   playerIdx: number;
@@ -15,6 +16,7 @@ export interface HkScoreInput {
   winType: HkWinType;
   scale: HkScoringScale;
   maxFan: HkMaxFan;
+  tenFanBase?: HkTenFanBase;
   discardRule: HkDiscardRule;
   /** Used for self-drawn and bao */
   winner: number;
@@ -56,21 +58,33 @@ const HALF_SPICY_TABLE: Record<number, number> = {
 export function getHkBaseScore(
   fan: number,
   scale: HkScoringScale,
-  maxFan: HkMaxFan
+  maxFan: HkMaxFan,
+  tenFanBase: HkTenFanBase = 128
 ): number {
   const clamped = Math.min(Math.max(0, Math.floor(fan)), maxFan);
+  const multiplier = tenFanBase / 128;
   if (scale === 'full-spicy') {
-    return Math.pow(2, clamped);
+    return Math.pow(2, clamped) * multiplier;
   }
-  return HALF_SPICY_TABLE[clamped] ?? 384;
+  return (HALF_SPICY_TABLE[clamped] ?? 384) * multiplier;
 }
 
 export function calculateHkScores(input: HkScoreInput): number[] {
   const scores = [0, 0, 0, 0];
-  const { winType, scale, maxFan, discardRule, winner, fan, discarder, discardWinners } = input;
+  const {
+    winType,
+    scale,
+    maxFan,
+    tenFanBase = 128,
+    discardRule,
+    winner,
+    fan,
+    discarder,
+    discardWinners,
+  } = input;
 
   if (winType === 'self-drawn') {
-    const base = getHkBaseScore(fan, scale, maxFan);
+    const base = getHkBaseScore(fan, scale, maxFan, tenFanBase);
     for (let i = 0; i < 4; i++) {
       if (i === winner) {
         scores[i] = base * 3;
@@ -83,14 +97,14 @@ export function calculateHkScores(input: HkScoreInput): number[] {
 
   if (winType === 'bao') {
     if (winner === discarder) return scores;
-    const base = getHkBaseScore(fan, scale, maxFan);
+    const base = getHkBaseScore(fan, scale, maxFan, tenFanBase);
     scores[winner] = base * 3;
     scores[discarder] = -base * 3;
     return scores;
   }
 
   if (winType === 'false-win') {
-    const base = getHkBaseScore(fan, scale, maxFan);
+    const base = getHkBaseScore(fan, scale, maxFan, tenFanBase);
     for (let i = 0; i < 4; i++) {
       if (i === discarder) {
         scores[i] = -base * 3;
@@ -104,7 +118,7 @@ export function calculateHkScores(input: HkScoreInput): number[] {
   // winType === 'discard' (supports single, double, or triple win off one discard)
   const validWinners = discardWinners.filter((w) => w.playerIdx !== discarder);
   for (const entry of validWinners) {
-    const base = getHkBaseScore(entry.fan, scale, maxFan);
+    const base = getHkBaseScore(entry.fan, scale, maxFan, tenFanBase);
     if (discardRule === 'full') {
       scores[entry.playerIdx] += base * 2;
       scores[discarder] -= base * 2;

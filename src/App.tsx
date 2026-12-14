@@ -9,6 +9,7 @@ import {
   type HkDiscardRule,
   type HkMaxFan,
   type HkScoringScale,
+  type HkTenFanBase,
   type Language,
 } from './utils/mahjong';
 
@@ -205,6 +206,10 @@ export default function App() {
     const saved = typeof window !== 'undefined' ? Number(localStorage.getItem('mj-hk-max-fan')) : 10;
     return saved === 8 || saved === 13 ? saved : 10;
   });
+  const [hkTenFanBase, setHkTenFanBase] = useState<HkTenFanBase>(() => {
+    const saved = typeof window !== 'undefined' ? Number(localStorage.getItem('mj-hk-ten-fan-base')) : 128;
+    return saved === 256 || saved === 512 ? saved : 128;
+  });
   const [hkDiscardRule, setHkDiscardRule] = useState<HkDiscardRule>(() => {
     const saved = typeof window !== 'undefined' ? localStorage.getItem('mj-hk-discard-rule') : null;
     return saved === 'half' ? 'half' : 'full';
@@ -266,6 +271,10 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('mj-hk-max-fan', String(hkMaxFan));
   }, [hkMaxFan]);
+
+  useEffect(() => {
+    localStorage.setItem('mj-hk-ten-fan-base', String(hkTenFanBase));
+  }, [hkTenFanBase]);
 
   useEffect(() => {
     localStorage.setItem('mj-hk-discard-rule', hkDiscardRule);
@@ -927,6 +936,8 @@ export default function App() {
               onScaleChange={setHkScale}
               maxFan={hkMaxFan}
               onMaxFanChange={setHkMaxFan}
+              tenFanBase={hkTenFanBase}
+              onTenFanBaseChange={setHkTenFanBase}
               discardRule={hkDiscardRule}
               onDiscardRuleChange={setHkDiscardRule}
               onRecordRound={handleAddHkRound}
