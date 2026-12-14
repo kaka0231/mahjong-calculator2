@@ -16,6 +16,7 @@ export interface GameSession {
   title: string;
   createdAt: number;
   updatedAt: number;
+  lastUpdatedBy?: string;
   players: Player[];
   rounds: Round[];
   chipValue: number;

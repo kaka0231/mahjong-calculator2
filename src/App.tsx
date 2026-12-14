@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { Plus, Trash2, RotateCcw, UserPlus, History, Trophy, AlertCircle, Coins, ArrowRight, Languages, ChevronDown, ChevronUp, Share2, Edit2, Check, QrCode, TrendingUp, FolderOpen, Cloud, Loader2 } from 'lucide-react';
+import { Plus, Trash2, RotateCcw, UserPlus, History, Trophy, AlertCircle, Coins, ArrowRight, Languages, ChevronDown, ChevronUp, Share2, Edit2, Check, QrCode, TrendingUp, FolderOpen, Cloud, Loader2, LogIn, UserCheck, Clock, RefreshCw } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend } from 'recharts';
 import { HongKongCalculator } from './components/HongKongCalculator';
 import { SessionsModal, type SyncStatus } from './components/SessionsModal';
+import { AuthModal, type AuthUser } from './components/AuthModal';
 import {
   calculateRedZhongScores,
   type AppMode,
@@ -155,6 +156,19 @@ export default function App() {
     return (saved as Language) || 'zh';
   });
 
+  // Auth State (optional Neon Postgres login so users can access their cloud space without a link)
+  const [authUser, setAuthUser] = useState<AuthUser | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const saved = localStorage.getItem('mj-auth-user');
+      return saved ? (JSON.parse(saved) as AuthUser) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
   // Multi-session state (cloud-first with fast localStorage cache)
   const initialSessionBundle = useMemo(() => loadCachedSessions(lang), []);
   const [sessions, setSessions] = useState<GameSession[]>(initialSessionBundle.sessions);
@@ -198,11 +212,17 @@ export default function App() {
     (updater: (session: GameSession) => GameSession) => {
       setSessions((prev) =>
         prev.map((s) =>
-          s.id === activeSessionId ? { ...updater(s), updatedAt: Date.now() } : s
+          s.id === activeSessionId
+            ? {
+                ...updater(s),
+                updatedAt: Date.now(),
+                lastUpdatedBy: authUser?.displayName || s.lastUpdatedBy,
+              }
+            : s
         )
       );
     },
-    [activeSessionId]
+    [activeSessionId, authUser]
   );
 
   const setMode = useCallback(
@@ -426,6 +446,65 @@ export default function App() {
     },
     [syncWithCloud]
   );
+
+  // Auth handlers
+  const handleAuthSuccess = useCallback(
+    (user: AuthUser, token: string) => {
+      localStorage.setItem('mj-auth-token', token);
+      localStorage.setItem('mj-auth-user', JSON.stringify(user));
+      setAuthUser(user);
+      handleSwitchRoom(user.syncCode);
+    },
+    [handleSwitchRoom]
+  );
+
+  const handleLogout = useCallback(() => {
+    localStorage.removeItem('mj-auth-token');
+    localStorage.removeItem('mj-auth-user');
+    setAuthUser(null);
+    handleSwitchRoom(DEFAULT_SYNC_CODE);
+  }, [handleSwitchRoom]);
+
+  // Verify saved auth token on mount
+  useEffect(() => {
+    const token = localStorage.getItem('mj-auth-token');
+    if (!token) return;
+    fetch('/api/auth', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.authenticated && data.user) {
+          setAuthUser(data.user as AuthUser);
+          localStorage.setItem('mj-auth-user', JSON.stringify(data.user));
+        } else {
+          localStorage.removeItem('mj-auth-token');
+          localStorage.removeItem('mj-auth-user');
+          setAuthUser(null);
+        }
+      })
+      .catch(() => {
+        // Keep cached user if network momentarily unavailable
+      });
+  }, []);
+
+  // Keep relative "last updated" label fresh every 15s
+  useEffect(() => {
+    const id = setInterval(() => setNowTick(Date.now()), 15000);
+    return () => clearInterval(id);
+  }, []);
+
+  const formatRelativeTime = (ts: number) => {
+    const diffSec = Math.max(0, Math.floor((nowTick - ts) / 1000));
+    if (diffSec < 15) return lang === 'zh' ? '剛剛' : 'just now';
+    if (diffSec < 60) return lang === 'zh' ? `${diffSec} 秒前` : `${diffSec}s ago`;
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return lang === 'zh' ? `${diffMin} 分鐘前` : `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return lang === 'zh' ? `${diffHr} 小時前` : `${diffHr}h ago`;
+    const diffDay = Math.floor(diffHr / 24);
+    return lang === 'zh' ? `${diffDay} 天前` : `${diffDay}d ago`;
+  };
 
   // Initial cloud sync on mount (and strip ?sync= from URL cleanly)
   useEffect(() => {
@@ -757,6 +836,20 @@ export default function App() {
           </div>
           <div className="flex flex-wrap gap-2">
             <button
+              onClick={() => setShowAuthModal(true)}
+              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg transition-colors shadow-sm text-sm font-bold cursor-pointer border ${
+                authUser
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                  : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
+              }`}
+              title={lang === 'zh' ? '登入帳號以跨手機保存紀錄' : 'Sign in to access your sessions anywhere'}
+            >
+              {authUser ? <UserCheck size={17} /> : <LogIn size={17} />}
+              <span className="max-w-[100px] truncate">
+                {authUser ? authUser.displayName : lang === 'zh' ? '登入' : 'Sign In'}
+              </span>
+            </button>
+            <button
               onClick={() => setShowSessionsModal(true)}
               className="flex items-center gap-2 px-3.5 py-2 bg-white border border-amber-300 text-amber-800 rounded-lg hover:bg-amber-50 transition-colors shadow-sm text-sm font-bold cursor-pointer max-w-[240px]"
               title={lang === 'zh' ? '場次管理、跨場戰績與雲端資料庫' : 'Sessions, Career Stats & Cloud DB'}
@@ -804,6 +897,16 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {/* Auth Modal */}
+        <AuthModal
+          isOpen={showAuthModal}
+          onClose={() => setShowAuthModal(false)}
+          lang={lang}
+          user={authUser}
+          onAuthSuccess={handleAuthSuccess}
+          onLogout={handleLogout}
+        />
 
         {/* Sessions & Cloud Database Modal */}
         <SessionsModal
@@ -1139,6 +1242,59 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Live Last Updated & Sync Status Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-white rounded-xl border border-gray-200/80 shadow-xs text-xs">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-gray-600">
+            <span className="flex items-center gap-1.5 font-bold">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  syncStatus === 'synced'
+                    ? 'bg-emerald-500'
+                    : syncStatus === 'syncing'
+                    ? 'bg-amber-400 animate-pulse'
+                    : 'bg-rose-500'
+                }`}
+              />
+              {syncStatus === 'synced'
+                ? lang === 'zh' ? '雲端已同步' : 'Synced'
+                : syncStatus === 'syncing'
+                ? lang === 'zh' ? '同步中...' : 'Syncing...'
+                : lang === 'zh' ? '連線異常' : 'Sync Error'}
+            </span>
+            <span className="flex items-center gap-1 text-gray-500">
+              <Clock size={13} className="text-amber-500" />
+              {lang === 'zh' ? '最後更新：' : 'Last updated: '}
+              <strong className="text-gray-800 font-mono">
+                {new Date(activeSession.updatedAt || activeSession.createdAt).toLocaleString([], {
+                  month: '2-digit',
+                  day: '2-digit',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                })}
+              </strong>
+              <span className="text-gray-400">
+                ({formatRelativeTime(activeSession.updatedAt || activeSession.createdAt)})
+              </span>
+            </span>
+            {activeSession.lastUpdatedBy && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 font-bold">
+                {lang === 'zh'
+                  ? `由 ${activeSession.lastUpdatedBy} 更新`
+                  : `by ${activeSession.lastUpdatedBy}`}
+              </span>
+            )}
+          </div>
+          <button
+            onClick={() => syncWithCloud(syncCode, 'pull')}
+            disabled={syncStatus === 'syncing'}
+            className="flex items-center gap-1 px-2.5 py-1 bg-gray-50 hover:bg-amber-50 hover:text-amber-700 text-gray-600 border border-gray-200 rounded-lg font-bold transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw size={12} className={syncStatus === 'syncing' ? 'animate-spin' : ''} />
+            {lang === 'zh' ? '立即刷新' : 'Refresh'}
+          </button>
+        </div>
 
         {/* Summary Cards */}
         <section className="grid grid-cols-2 md:grid-cols-4 gap-4">

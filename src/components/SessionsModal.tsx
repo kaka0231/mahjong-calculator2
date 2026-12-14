@@ -362,10 +362,23 @@ export const SessionsModal: React.FC<SessionsModalProps> = ({
                                   </span>
                                 </div>
                               )}
-                              <div className="text-[11px] text-gray-400 mt-0.5">
-                                {new Date(session.createdAt).toLocaleDateString()} •{' '}
-                                {session.rounds.length} {lang === 'zh' ? '局' : 'rounds'} • $
-                                {session.chipValue}/{lang === 'zh' ? '碼' : 'chip'}
+                              <div className="text-[11px] text-gray-400 mt-0.5 flex flex-wrap items-center gap-x-1.5">
+                                <span>
+                                  {lang === 'zh' ? '更新於 ' : 'Updated '}
+                                  {new Date(session.updatedAt || session.createdAt).toLocaleString([], {
+                                    month: '2-digit',
+                                    day: '2-digit',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                                {session.lastUpdatedBy && (
+                                  <span className="text-amber-600 font-semibold">
+                                    ({session.lastUpdatedBy})
+                                  </span>
+                                )}
+                                <span>• {session.rounds.length} {lang === 'zh' ? '局' : 'rounds'}</span>
+                                <span>• ${session.chipValue}/{lang === 'zh' ? '碼' : 'chip'}</span>
                               </div>
                             </div>
 

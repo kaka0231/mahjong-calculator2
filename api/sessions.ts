@@ -5,6 +5,7 @@ interface StoredSession {
   title: string;
   createdAt: number;
   updatedAt: number;
+  lastUpdatedBy?: string;
   players: { name: string }[];
   rounds: { id: string; scores: number[]; timestamp: number; note?: string }[];
   chipValue: number;
